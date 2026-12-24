@@ -2,7 +2,7 @@ provider "aws" {
   region = var.region
 
   default_tags {
-    tags = local.expiry_tags
+    tags = merge(local.deployment_tags, local.expiry_tags)
   }
 }
 
@@ -12,6 +12,9 @@ resource "time_static" "created" {
 }
 
 locals {
+  # kube-router-infra's extend-cluster finds a cluster's resources by this tag
+  deployment_tags = { "DeploymentGroup" = var.name }
+
   # cloud-nuke-after keeps the sandbox reaper away from everything this creates until then, see
   # https://github.com/cloudnativelabs/kube-router-infra/blob/main/docs/reaper.md#extending-a-cluster
   expiry_tags = var.ttl_days == null ? {} : {
@@ -216,7 +219,7 @@ resource "aws_instance" "kube-controller" {
     encrypted   = local.multiple_instances.controller.root_block_device.encrypted
     volume_size = local.multiple_instances.controller.root_block_device.volume_size
     volume_type = local.multiple_instances.controller.root_block_device.volume_type
-    tags        = local.multiple_instances.controller.root_block_device.tags
+    tags        = merge(local.deployment_tags, local.multiple_instances.controller.root_block_device.tags)
   }
   tags = merge(
     { "DeploymentGroup" = var.name },
@@ -250,7 +253,7 @@ resource "aws_instance" "kube-worker" {
     encrypted   = local.multiple_instances.worker.root_block_device.encrypted
     volume_size = local.multiple_instances.worker.root_block_device.volume_size
     volume_type = local.multiple_instances.worker.root_block_device.volume_type
-    tags        = local.multiple_instances.worker.root_block_device.tags
+    tags        = merge(local.deployment_tags, local.multiple_instances.worker.root_block_device.tags)
   }
   tags = merge(
     { "DeploymentGroup" = var.name },
@@ -283,11 +286,26 @@ resource "aws_instance" "bgp-receiver" {
     encrypted   = local.multiple_instances.bgp.root_block_device.encrypted
     volume_size = local.multiple_instances.bgp.root_block_device.volume_size
     volume_type = local.multiple_instances.bgp.root_block_device.volume_type
-    tags        = local.multiple_instances.bgp.root_block_device.tags
+    tags        = merge(local.deployment_tags, local.multiple_instances.bgp.root_block_device.tags)
   }
   tags = merge(
     { "DeploymentGroup" = var.name },
     var.tags,
     local.multiple_instances.bgp.tags
   )
+}
+
+# aws_instance can't tag its primary network interface, and default_tags don't reach it from here either
+resource "aws_ec2_tag" "primary_network_interface" {
+  for_each = merge(
+    {
+      controller = aws_instance.kube-controller.primary_network_interface_id
+      bgp        = aws_instance.bgp-receiver.primary_network_interface_id
+    },
+    { for i, worker in aws_instance.kube-worker : "worker-${i}" => worker.primary_network_interface_id }
+  )
+
+  resource_id = each.value
+  key         = "DeploymentGroup"
+  value       = var.name
 }
